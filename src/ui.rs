@@ -1,4 +1,4 @@
-use crate::app::App;
+use crate::app::{App, NewItemState};
 use eframe::egui;
 use egui_commonmark::CommonMarkViewer;
 use std::path::PathBuf;
@@ -10,7 +10,7 @@ impl eframe::App for App {
 
         self.show_menu_bar(ctx);
         self.show_status_bar(ctx);
-        self.show_file_tree(ctx);    // left panel — must come before preview + editor
+        self.show_file_tree(ctx);
         self.show_preview_panel(ctx);
         self.show_editor(ctx);
     }
@@ -20,6 +20,11 @@ impl App {
     // ── Shortcuts ─────────────────────────────────────────────────────────────
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // Escape cancels any in-progress naming
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.cancel_new_item();
+        }
+
         let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd);
         if !ctrl {
             return;
@@ -48,6 +53,17 @@ impl App {
                     if ui.button("Open Vault…  Ctrl+Shift+O").clicked() {
                         ui.close_menu();
                         self.open_vault();
+                    }
+                    ui.separator();
+                    if ui.button("New File       Ctrl+N").clicked() {
+                        ui.close_menu();
+                        self.new_item_state = NewItemState::NamingFile;
+                        self.new_item_name.clear();
+                    }
+                    if ui.button("New Folder").clicked() {
+                        ui.close_menu();
+                        self.new_item_state = NewItemState::NamingFolder;
+                        self.new_item_name.clear();
                     }
                     ui.separator();
                     if ui.button("Open…        Ctrl+O").clicked() {
@@ -112,7 +128,7 @@ impl App {
             .default_width(220.0)
             .min_width(120.0)
             .show(ctx, |ui| {
-                // Header row with vault name and refresh button
+                // Header
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
@@ -129,25 +145,38 @@ impl App {
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button("⟳")
-                            .on_hover_text("Refresh")
-                            .clicked()
-                        {
+                        if ui.small_button("⟳").on_hover_text("Refresh").clicked() {
                             self.refresh_vault_files();
                         }
+                        if ui.small_button("📂").on_hover_text("Open Vault").clicked() {
+                            self.open_vault();
+                        }
                         if ui
-                            .small_button("📂")
-                            .on_hover_text("Open Vault")
+                            .small_button("📄")
+                            .on_hover_text("New File")
                             .clicked()
                         {
-                            self.open_vault();
+                            self.new_item_state = NewItemState::NamingFile;
+                            self.new_item_name.clear();
+                        }
+                        if ui
+                            .small_button("🗀")
+                            .on_hover_text("New Folder")
+                            .clicked()
+                        {
+                            self.new_item_state = NewItemState::NamingFolder;
+                            self.new_item_name.clear();
                         }
                     });
                 });
                 ui.separator();
 
-                // No vault open yet
+                // Inline naming input
+                if self.new_item_state != NewItemState::Idle {
+                    self.show_new_item_input(ui);
+                }
+
+                // No vault open
                 if self.vault_path.is_none() {
                     ui.add_space(8.0);
                     ui.vertical_centered(|ui| {
@@ -163,64 +192,178 @@ impl App {
                 // File list
                 let vault_path = self.vault_path.clone().unwrap();
                 let vault_files = self.vault_files.clone();
-
-                // Collect the file to load outside the loop to avoid borrow issues
                 let mut file_to_load: Option<PathBuf> = None;
                 let mut last_dir: Option<PathBuf> = None;
 
-                egui::ScrollArea::vertical()
+                let scroll_response = egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for path in &vault_files {
-                            // Show a directory label whenever we enter a new folder
                             let parent = path.parent().map(|p| p.to_path_buf());
                             if parent != last_dir {
                                 if let Some(ref dir) = parent {
-                                    // Relative dir label
-                                    let rel = dir
-                                        .strip_prefix(&vault_path)
-                                        .unwrap_or(dir);
+                                    let rel = dir.strip_prefix(&vault_path).unwrap_or(dir);
                                     let dir_str = rel.to_string_lossy();
                                     if !dir_str.is_empty() {
                                         ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new(format!("📁 {dir_str}"))
-                                                .small()
-                                                .color(ui.visuals().weak_text_color()),
+                                        // Folder label is now a button so it can be right-clicked
+                                        let folder_response = ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(format!("📁 {dir_str}"))
+                                                    .small()
+                                                    .color(ui.visuals().weak_text_color()),
+                                            )
+                                            .sense(egui::Sense::click()),
                                         );
+                                        let folder_dir = dir.clone();
+                                        folder_response.context_menu(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(dir_str.as_ref())
+                                                    .small()
+                                                    .color(ui.visuals().weak_text_color()),
+                                            );
+                                            ui.separator();
+                                            if ui.button("📄  New File Here").clicked() {
+                                                self.context_dir = Some(folder_dir.clone());
+                                                self.new_item_state = NewItemState::NamingFile;
+                                                self.new_item_name.clear();
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("🗀  New Folder Here").clicked() {
+                                                self.context_dir = Some(folder_dir.clone());
+                                                self.new_item_state = NewItemState::NamingFolder;
+                                                self.new_item_name.clear();
+                                                ui.close_menu();
+                                            }
+                                        });
                                     }
                                 }
                                 last_dir = parent;
                             }
 
-                            // File entry
                             let file_name = path
                                 .file_stem()
                                 .and_then(|n| n.to_str())
                                 .unwrap_or("?");
 
                             let is_active = self.file_path.as_deref() == Some(path.as_path());
-
-                            let indent = if path.parent().map(|p| p != vault_path).unwrap_or(false) {
+                            let indent = if path
+                                .parent()
+                                .map(|p| p != vault_path)
+                                .unwrap_or(false)
+                            {
                                 12.0
                             } else {
                                 4.0
                             };
 
+                            // The directory this file lives in
+                            let file_dir = path.parent().map(|p| p.to_path_buf());
+
                             ui.horizontal(|ui| {
                                 ui.add_space(indent);
-                                let label = egui::SelectableLabel::new(is_active, file_name);
-                                if ui.add(label).clicked() {
+                                let entry = ui.add(egui::SelectableLabel::new(is_active, file_name));
+                                if entry.clicked() {
                                     file_to_load = Some(path.clone());
                                 }
+                                // Right-click on a file entry
+                                entry.context_menu(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(file_name)
+                                            .small()
+                                            .color(ui.visuals().weak_text_color()),
+                                    );
+                                    ui.separator();
+                                    if ui.button("📄  New File Here").clicked() {
+                                        self.context_dir = file_dir.clone();
+                                        self.new_item_state = NewItemState::NamingFile;
+                                        self.new_item_name.clear();
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("🗀  New Folder Here").clicked() {
+                                        self.context_dir = file_dir.clone();
+                                        self.new_item_state = NewItemState::NamingFolder;
+                                        self.new_item_name.clear();
+                                        ui.close_menu();
+                                    }
+                                });
                             });
                         }
                     });
+
+                // Right-click on empty space — falls back to vault root
+                let bg_response = ui.interact(
+                    scroll_response.inner_rect,
+                    ui.id().with("tree_bg"),
+                    egui::Sense::click(),
+                );
+                bg_response.context_menu(|ui| {
+                    if ui.button("📄  New File").clicked() {
+                        self.context_dir = self.vault_path.clone();
+                        self.new_item_state = NewItemState::NamingFile;
+                        self.new_item_name.clear();
+                        ui.close_menu();
+                    }
+                    if ui.button("🗀  New Folder").clicked() {
+                        self.context_dir = self.vault_path.clone();
+                        self.new_item_state = NewItemState::NamingFolder;
+                        self.new_item_name.clear();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("⟳  Refresh").clicked() {
+                        self.refresh_vault_files();
+                        ui.close_menu();
+                    }
+                });
 
                 if let Some(path) = file_to_load {
                     self.load_file(path);
                 }
             });
+    }
+
+    /// Inline input shown in the sidebar when creating a new file or folder.
+    fn show_new_item_input(&mut self, ui: &mut egui::Ui) {
+        let is_file = self.new_item_state == NewItemState::NamingFile;
+        let hint = if is_file { "filename.md" } else { "folder name" };
+        let label = if is_file { "📄 New file:" } else { "🗀 New folder:" };
+
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(label).small());
+
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut self.new_item_name)
+                .hint_text(hint)
+                .desired_width(f32::INFINITY),
+        );
+
+        // Auto-focus the input the moment it appears
+        response.request_focus();
+
+        if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if is_file {
+                self.confirm_new_file();
+            } else {
+                self.confirm_new_folder();
+            }
+        }
+
+        // Confirm / Cancel buttons
+        ui.horizontal(|ui| {
+            if ui.small_button("✓ Create").clicked() {
+                if is_file {
+                    self.confirm_new_file();
+                } else {
+                    self.confirm_new_folder();
+                }
+            }
+            if ui.small_button("✗ Cancel").clicked() {
+                self.cancel_new_item();
+            }
+        });
+
+        ui.separator();
     }
 
     // ── Preview Panel ─────────────────────────────────────────────────────────
